@@ -127,7 +127,7 @@ body.small .fallback { font-size: 9px; padding: 2px; }
 .tile { touch-action: none; user-select: none; -webkit-user-select: none; }
 .tile.dragging { opacity: .35; transition: none; cursor: grabbing; filter: none; }
 .tile.snap { transition: transform .2s ease-out, opacity .2s ease-out; }
-.tile.peek {
+.tile.peek, .tile.padPeek {
   filter: none;
   box-shadow: 5px 6px 0 var(--bone-edge), 0 0 0 4px var(--brass), 0 0 22px 4px rgba(176,141,87,.7), 8px 12px 14px rgba(0,0,0,.6);
 }
@@ -300,6 +300,41 @@ body.wide #boardWrap { grid-column: 2; grid-row: 1; display: flex; padding: 12px
 body.wide #sizer { margin: auto; flex: none; }
 body.wide .credit { grid-column: 2; grid-row: 2; text-align: center; padding: 4px 12px 8px; }
 @media (prefers-reduced-motion: reduce) { .tile, .tile.hint { transition: none; animation: none; } }
+/* Controller: highlight on the selected tile, no mouse cursor or hover lift while the pad drives */
+body.padMode, body.padMode * { cursor: none !important; }
+body.padMode .tile.free:hover { transform: none; }
+body.padMode .tile.padCursor {
+  z-index: 999990 !important; transform: translate(-2px, -4px);
+  box-shadow: 5px 6px 0 var(--bone-edge), 6px 7px 0 var(--bone-dark), 0 0 0 5px var(--brass), 0 0 0 8px #000, 0 0 30px 10px rgba(176,141,87,.9), 8px 12px 14px rgba(0,0,0,.6);
+}
+body.padMode.small .tile.padCursor { box-shadow: 3px 4px 0 var(--bone-edge), 0 0 0 3px var(--brass), 0 0 0 5px #000, 0 0 18px 6px rgba(176,141,87,.9); }
+body.padMode .tile.padCursor.lifted { opacity: .35; filter: none; }
+body.padMode .sumFoot button:focus { outline: 4px solid var(--brass); outline-offset: 3px; }
+#padMenu { position: fixed; inset: 0; z-index: 100002; display: grid; place-items: center; padding: 16px; background: rgba(10,10,12,.82); }
+#padMenu[hidden] { display: none; }
+.padPanel {
+  width: min(680px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column;
+  background: linear-gradient(#26292d, #1b1d20); border: 2px solid var(--brass); border-radius: 8px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.8);
+}
+.padPanel h2 {
+  margin: 0; padding: 12px 22px 8px; text-align: center; border-bottom: 1px solid #3a3e44;
+  font-family: "Metal Mania", Georgia, serif; font-weight: 400; font-size: 40px; line-height: 1;
+}
+#padRows { list-style: none; margin: 0; padding: 8px 12px; overflow-y: auto; flex: 1; }
+#padRows li {
+  display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  padding: 6px 14px; border: 2px solid transparent; border-radius: 4px;
+  font-size: 22px; font-weight: 600; cursor: pointer;
+}
+#padRows li.on { background: #33373c; border-color: var(--brass); }
+#padRows li.go .pl { color: #f0a0a0; }
+#padRows li.dis { opacity: .45; }
+#padRows .pv { color: var(--brass); font-weight: 400; text-align: right; }
+#padRows li.on.val .pv::before { content: "◀  "; }
+#padRows li.on.val .pv::after { content: "  ▶"; }
+.padHelp { margin: 0; padding: 10px 22px 12px; border-top: 1px solid #3a3e44; color: var(--ash); font-size: 16px; line-height: 1.35; text-align: center; }
+.padHelp b { color: var(--bone); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -407,6 +442,19 @@ body.wide .credit { grid-column: 2; grid-row: 2; text-align: center; padding: 4p
       <button id="btnOverlayUndo">Undo last move</button>
       <button id="btnOverlayNew" class="startLike">▶ New game</button>
     </div>
+  </div>
+</div>
+<div id="padMenu" hidden>
+  <div class="padPanel" role="dialog" aria-modal="true" aria-labelledby="padMenuTitle">
+    <h2 id="padMenuTitle">Settings</h2>
+    <ul id="padRows"></ul>
+    <p class="padHelp">
+      <b>D-pad / stick</b> move · <b>A</b> take tile · <b>B</b> undo · <b>X</b> hint · <b>Y</b> shuffle ·
+      <b>LB / RB</b> previous / next free tile · <b>hold LT or RT</b> see what's underneath ·
+      <b>≡</b> settings (or click the right stick)<br>
+      In here: up/down picks a row, left/right changes it, A selects, B closes.
+      On Xbox, if the stick moves a pointer instead, hold <b>≡</b> and choose <b>Use game controls</b>.
+    </p>
   </div>
 </div>
 <script>

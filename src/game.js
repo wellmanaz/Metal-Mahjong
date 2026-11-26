@@ -150,6 +150,7 @@ function render() {
   renderTray();
   $("tilesLeft").textContent = `${alive.size} tiles`;
   $("btnUndo").disabled = !history.length;
+  padSync();
 }
 
 /* When a cover image fails, the tile shows the artist and album as text so the
@@ -275,19 +276,20 @@ function flash(ids) {
   });
 }
 
-function hint() {
-  if (gameOver) return;
+function hint() {                       // returns the ids it flashed (the controller moves its highlight there)
+  if (gameOver) return [];
   const alive = aliveSet();
   const free = tiles.filter(t => t.alive && freeWith(t, alive));
   const trayMatch = free.find(t => tray.some(j => tiles[j].face === t.face));
-  if (trayMatch) { flash([trayMatch.id]); status("That one completes a cover in the tray."); return; }
+  if (trayMatch) { flash([trayMatch.id]); status("That one completes a cover in the tray."); return [trayMatch.id]; }
   const byFace = {};
   free.forEach(t => (byFace[t.face] ||= []).push(t));
   const pair = Object.values(byFace).find(g => g.length >= 2);
-  if (pair && tray.length <= TRAY_SIZE - 2) { flash([pair[0].id, pair[1].id]); status("Those two match each other."); return; }
+  if (pair && tray.length <= TRAY_SIZE - 2) { flash([pair[0].id, pair[1].id]); status("Those two match each other."); return [pair[0].id, pair[1].id]; }
   status(tray.length >= TRAY_SIZE - 1
     ? "No safe move. Undo or shuffle."
     : "No match is reachable. Take a tile you think uncovers something useful.");
+  return [];
 }
 
 function reshuffle() {
@@ -394,7 +396,7 @@ function resetAuto() {
   const bar = $("autoBar");
   $("autoTrack").hidden = !secs;
   bar.classList.remove("run");
-  if (!secs || gameOver || !tiles.some(t => t.alive) || document.hidden) return;
+  if (!secs || gameOver || !tiles.some(t => t.alive) || document.hidden || !$("padMenu").hidden) return;
   bar.style.setProperty("--auto-dur", secs + "s");
   void bar.offsetWidth;                 // restart the CSS animation
   bar.classList.add("run");
@@ -660,6 +662,12 @@ $("spotifyLoad").onclick = () => {
    Releasing after a drag snaps the tile back without taking it. */
 const DRAG_THRESHOLD = 8;
 let drag = null;
+let padATime = 0, pointerTapTime = 0;   // a pad A and a pointer tap within 300 ms are one press (Edge on Xbox can send both)
+/* Tiles that would become free if this one were gone. */
+function uncoveredBy(id, alive = aliveSet()) {
+  const without = new Set(alive); without.delete(id);
+  return tiles.filter(t => t.alive && t.id !== id && !freeWith(t, alive) && freeWith(t, without)).map(t => t.id);
+}
 $("board").addEventListener("pointerdown", e => {
   const el = e.target.closest(".tile");
   if (!el || e.button > 0 || gameOver) return;
@@ -676,15 +684,9 @@ $("board").addEventListener("pointermove", e => {
     drag.el.classList.remove("snap");
     drag.el.classList.add("dragging");
     drag.el.style.zIndex = 999999;
-    // tiles that would become free if this one were gone
-    const alive = aliveSet();
-    const without = new Set(alive); without.delete(drag.id);
-    for (const t of tiles) {
-      if (!t.alive || t.id === drag.id) continue;
-      if (!freeWith(t, alive) && freeWith(t, without)) {
-        const el = document.querySelector(`.tile[data-id="${t.id}"]`);
-        if (el) { el.classList.add("peek"); drag.peeked.push(el); }
-      }
+    for (const id of uncoveredBy(drag.id)) {
+      const el = tileEls[id];
+      if (el) { el.classList.add("peek"); drag.peeked.push(el); }
     }
   }
   drag.el.style.transform = `translate(${dx / zoom}px, ${dy / zoom}px)`;
@@ -694,7 +696,7 @@ function endDrag(e, cancelled) {
   const d = drag;
   drag = null;
   if (!d.moved) {
-    if (!cancelled) clickTile(d.id);
+    if (!cancelled && Date.now() - padATime > 300) { pointerTapTime = Date.now(); clickTile(d.id); }
     return;
   }
   d.el.classList.remove("dragging");
@@ -857,6 +859,372 @@ $("btnReload").onclick = () => { coverHealth.ok.clear(); coverHealth.failed.clea
 $("zoomIn").onclick = () => setZoom(zoom + .1);
 $("zoomOut").onclick = () => setZoom(zoom - .1);
 $("zoomFit").onclick = () => autoFit();
+
+/* ---------- Controller (Gamepad API) ----------
+   Xbox and other "standard" gamepads. The D-pad or left stick moves a highlight between the
+   tiles you can take; A takes the highlighted tile, B undoes (the tile goes back and stays
+   highlighted), X hints (the highlight jumps to the hinted tile), Y shuffles, LB/RB step to
+   the previous/next free tile in reading order, and holding LT or RT lifts the highlighted
+   tile to show what it would uncover. Menu (≡) opens a settings panel built from the
+   normal controls, so staged settings and Start behave exactly as with the mouse.
+   Edge on Xbox:
+   - Holding Menu opens Edge's own menu (browsing vs game controls), so settings open when
+     Menu is released after a short press. Clicking the right stick also opens them, in
+     case Edge keeps Menu to itself.
+   - View is left alone: Edge on Xbox drops page focus when it is pressed.
+   - Edge may also deliver the pad as Gamepad* key events; a press that arrives both ways
+     within PAD_DEDUPE ms counts once.
+   Pointer and touch keep working: a pointer press or a real mouse move hides the highlight
+   until the pad is used again. */
+const PAD_BUTTONS = { 0: "a", 1: "b", 2: "x", 3: "y", 4: "lb", 5: "rb", 6: "lt", 7: "rt", 9: "menu", 11: "rs", 12: "up", 13: "down", 14: "left", 15: "right" };
+const PAD_KEYS = {
+  GamepadA: "a", GamepadB: "b", GamepadX: "x", GamepadY: "y",
+  GamepadLeftShoulder: "lb", GamepadRightShoulder: "rb", GamepadLeftTrigger: "lt", GamepadRightTrigger: "rt",
+  GamepadMenu: "menu", GamepadRightThumbstick: "rs",
+  GamepadDPadUp: "up", GamepadDPadDown: "down", GamepadDPadLeft: "left", GamepadDPadRight: "right",
+  GamepadLeftThumbstickUp: "up", GamepadLeftThumbstickDown: "down", GamepadLeftThumbstickLeft: "left", GamepadLeftThumbstickRight: "right",
+};
+const ARROW_KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+const PAD_REPEAT = new Set(["up", "down", "left", "right", "lb", "rb"]);
+const PAD_STICK = 0.55, PAD_FIRST_REPEAT = 300, PAD_NEXT_REPEAT = 130, PAD_DEDUPE = 250, MENU_TAP_MS = 600;
+
+let padOn = false, padIntroShown = false, padCursor = null, padFor = null, padPointerDist = 0, pointerMovedAt = 0;
+const padPeekHolds = new Set();         // "lt"/"rt" currently held
+const padHeld = new Map();              // pad index -> Map(action -> { since, last, stale })
+const padLastPress = {};                // action -> { src, at }, to merge pad + key copies of one press
+const keyDownAt = {};                   // key -> time, for Menu taps and trigger holds sent as keys
+
+/* Board geometry in half-tile units: a tile's visual centre (upper levels sit up and left). */
+const tileCentre = t => ({ x: t.x + 1 - t.z * DEPTH / HALF, y: t.y + 1 - t.z * DEPTH / HALF });
+const freeTiles = (alive = aliveSet()) => tiles.filter(t => t.alive && freeWith(t, alive));
+function readingOrder(list) {
+  return list.map(t => ({ t, c: tileCentre(t) }))
+    .sort((a, b) => Math.round(a.c.y / 2) - Math.round(b.c.y / 2) || a.c.x - b.c.x || b.t.z - a.t.z)
+    .map(o => o.t);
+}
+function nearestTile(list, from) {
+  const f = tileCentre(from);
+  let best = null, bestD = Infinity;
+  for (const t of list) {
+    const c = tileCentre(t), d = (c.x - f.x) ** 2 + (c.y - f.y) ** 2 - t.z * 1e-3;   // ties: the higher tile
+    if (d < bestD) { bestD = d; best = t; }
+  }
+  return best;
+}
+/* Next free tile in a direction: closest along the press, with sideways distance counting
+   double; tiles within a 50° cone win over ones further off to the side. */
+function tileInDirection(from, dx, dy) {
+  const f = tileCentre(from);
+  let best = null, bestScore = Infinity, bestInCone = false;
+  for (const t of freeTiles()) {
+    if (t.id === from.id) continue;
+    const c = tileCentre(t), ox = c.x - f.x, oy = c.y - f.y;
+    const along = ox * dx + oy * dy, across = Math.abs(ox * dy) + Math.abs(oy * dx);
+    if (along < 0.5) continue;
+    const inCone = across <= along * 1.2 + 0.6, score = along + across * 2;
+    if ((inCone && !bestInCone) || (inCone === bestInCone && score < bestScore)) { best = t; bestScore = score; bestInCone = inCone; }
+  }
+  return best;
+}
+
+/* Puts the highlight (and the peek, while a trigger is held) on the board. Called after every
+   render(); if the highlighted tile was taken or got covered, the highlight moves to the nearest
+   free tile, which is usually the one that was underneath. */
+function padSync(scroll = false) {
+  if (tileElsFor !== tiles) return;
+  document.querySelectorAll(".tile.padCursor, .tile.lifted, .tile.padPeek").forEach(el => el.classList.remove("padCursor", "lifted", "padPeek"));
+  if (padFor !== tiles) { padFor = tiles; padCursor = null; }
+  const alive = aliveSet();
+  let t = padCursor === null ? null : tiles[padCursor];
+  if (!t || !t.alive || !freeWith(t, alive)) {
+    const free = freeTiles(alive);
+    t = t ? nearestTile(free, t) : readingOrder(free)[0];
+    padCursor = t ? t.id : null;
+  }
+  if (!t) return;
+  const el = tileEls[t.id];
+  el.classList.add("padCursor");
+  if (padPeekHolds.size && padOn) {
+    el.classList.add("lifted");
+    uncoveredBy(t.id, alive).forEach(id => tileEls[id].classList.add("padPeek"));
+  }
+  if (scroll && padOn) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // keep keyboard focus on the highlight so Enter on a focused tile takes the same tile
+  if (document.activeElement?.classList?.contains("tile") && document.activeElement !== el) el.focus({ preventScroll: true });
+}
+function setCursor(id) { padCursor = id; padSync(true); }
+
+function padEnter() {
+  padPointerDist = 0;
+  if (padOn) return;
+  padOn = true;
+  document.body.classList.add("padMode");
+  if (!padIntroShown) {
+    padIntroShown = true;
+    status("Controller: D-pad moves, A takes the tile, B undoes, X hints, Y shuffles, ≡ opens settings.");
+  }
+  padSync(true);
+}
+function padExit() {
+  if (!padOn) return;
+  padOn = false;
+  padPeekHolds.clear();
+  document.body.classList.remove("padMode");
+  padSync();
+}
+document.addEventListener("pointerdown", padExit, { capture: true });
+document.addEventListener("pointermove", e => {       // a real mouse moving hands control back to the pointer
+  const moved = Math.abs(e.movementX || 0) + Math.abs(e.movementY || 0);
+  if (!moved) return;
+  pointerMovedAt = Date.now();
+  padPointerDist += moved;
+  if (padOn && padPointerDist > 40) padExit();
+});
+
+/* One press from either source. Menu acts on release (a hold belongs to Edge); triggers act while held. */
+function padPress(a, src) {
+  const now = Date.now(), last = padLastPress[a];
+  if (last && last.src !== src && now - last.at < PAD_DEDUPE) return;
+  padLastPress[a] = { src, at: now };
+  if (a === "menu") { padEnter(); return; }
+  if (a === "lt" || a === "rt") {
+    padEnter();
+    if ($("padMenu").hidden && !$("overlay").classList.contains("show")) { padPeekHolds.add(a); padSync(); }
+    return;
+  }
+  padAction(a);
+}
+function padRelease(a, heldMs, src) {
+  if (a === "menu") {
+    const last = padLastPress.menuUp;
+    if (last && last.src !== src && Date.now() - last.at < PAD_DEDUPE) return;
+    padLastPress.menuUp = { src, at: Date.now() };
+    if (heldMs < MENU_TAP_MS) padAction("menu");
+  } else if (a === "lt" || a === "rt") {
+    if (padPeekHolds.delete(a)) padSync();
+  }
+}
+function padAction(a) {
+  padEnter();
+  if (!$("padMenu").hidden) return padMenuAction(a);
+  if (a === "menu" || a === "rs") return openPadMenu();
+  if ($("importDlg").open) return;
+  if ($("overlay").classList.contains("show")) return padOverlayAction(a);
+  if (!tiles.length || tileElsFor !== tiles) return;
+  const cur = padCursor === null ? null : tiles[padCursor];
+  switch (a) {
+    case "up": case "down": case "left": case "right": {
+      if (!cur) return padSync(true);
+      const d = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[a];
+      const next = tileInDirection(cur, d[0], d[1]);
+      if (next) setCursor(next.id);
+      return;
+    }
+    case "lb": case "rb": {
+      const order = readingOrder(freeTiles());
+      if (!order.length) return;
+      const i = order.indexOf(cur);
+      setCursor(order[i < 0 ? 0 : (i + (a === "rb" ? 1 : order.length - 1)) % order.length].id);
+      return;
+    }
+    case "a":
+      if (cur && !gameOver && Date.now() - pointerTapTime > 300) { padATime = Date.now(); clickTile(cur.id); }
+      return;
+    case "b": {
+      const last = history[history.length - 1];
+      if (!last) { status("Nothing to undo."); return; }
+      undo();
+      if (tiles[last.id].alive) setCursor(last.id);
+      return;
+    }
+    case "x": { const ids = hint(); if (ids.length) setCursor(ids[0]); return; }
+    case "y": reshuffle(); return;
+  }
+}
+
+/* End screen: left/right pick Undo or New game, A presses it, up/down scroll the album list, B undoes a loss. */
+function padOverlayAction(a) {
+  const btns = [$("btnOverlayUndo"), $("btnOverlayNew")].filter(b => !b.hidden);
+  let i = btns.indexOf(document.activeElement);
+  if (i < 0) i = btns.length - 1;
+  if (a === "left" || a === "right") btns[(i + (a === "right" ? 1 : btns.length - 1)) % btns.length].focus({ preventScroll: true });
+  else if (a === "up" || a === "down") $("sumList").scrollBy(0, a === "down" ? 160 : -160);
+  else if (a === "a") btns[i].click();
+  else if (a === "b" && !$("btnOverlayUndo").hidden) $("btnOverlayUndo").click();
+}
+
+/* Settings panel. Each row drives one of the normal controls and fires its change event, so
+   saving, staging (▶ Start) and disabling while covers load all work as with the mouse. */
+const PAD_ROWS = [
+  { label: () => pendingStart ? "▶ Start with these settings" : "▶ New game", ctl: "btnNew", go: true, act: () => { closePadMenu(); $("btnNew").click(); } },
+  { label: "Category", ctl: "genreSel" },
+  { label: "Decade", ctl: "decadeSel" },
+  { label: "Board size", ctl: "sizeSel", fmt: t => t.replace(/^Board:\s*/, "") },
+  { label: "Layout", ctl: "layoutSel" },
+  { label: "Copies", ctl: "copiesSel" },
+  { label: "Difficulty", ctl: "diffSel" },
+  { label: "Side blocking", ctl: "sideBlock" },
+  { label: "Auto-pick", ctl: "autoPick", fmt: t => t.replace(/^Auto-pick:?\s*/, "") },
+  { label: "Music", ctl: "musSource" },
+  { label: () => music.playing ? "Pause music" : "Play music", ctl: "musPlay", show: () => music.mode() === "board", act: () => $("musPlay").click() },
+  { label: "Next song", ctl: "musNext", show: () => music.mode() === "board", act: () => $("musNext").click() },
+  { label: "Volume", ctl: "musVol", show: () => music.mode() === "board" },
+  { label: "Zoom (A fits the board)", value: () => Math.round(zoom * 100) + "%", change: d => setZoom(zoom + d * 0.1), act: () => autoFit() },
+  { label: "Reload covers", ctl: "btnReload", act: () => { closePadMenu(); $("btnReload").click(); } },
+  { label: "Close", act: () => closePadMenu() },
+];
+let padRow = 0;
+const padRows = () => PAD_ROWS.filter(r => !r.show || r.show());
+const rowText = (r, k) => typeof r[k] === "function" ? r[k]() : r[k];
+function rowValue(r) {
+  if (r.value) return r.value();
+  const el = r.ctl && $(r.ctl);
+  if (!el) return null;
+  if (el.tagName === "SELECT") { const t = el.selectedOptions[0]?.textContent || ""; return r.fmt ? r.fmt(t) : t; }
+  if (el.type === "checkbox") return el.checked ? "On" : "Off";
+  if (el.type === "range") return Math.round(+el.value * 100) + "%";
+  return null;
+}
+function rowChange(r, d) {
+  if (r.change) return r.change(d);
+  const el = r.ctl && $(r.ctl);
+  if (!el || el.disabled) return;
+  if (el.tagName === "SELECT") {
+    const n = el.options.length;
+    for (let k = 1; k < n; k++) {
+      const i = (el.selectedIndex + d * k + n * k) % n;
+      if (!el.options[i].disabled) { el.selectedIndex = i; el.dispatchEvent(new Event("change")); return; }
+    }
+  } else if (el.type === "checkbox") {
+    el.checked = !el.checked; el.dispatchEvent(new Event("change"));
+  } else if (el.type === "range") {
+    el.value = Math.max(+el.min, Math.min(+el.max, Math.round((+el.value + d * 0.1) * 100) / 100));
+    el.dispatchEvent(new Event("input"));
+  }
+}
+function rowActivate(r) {
+  if (r.ctl && $(r.ctl).disabled) return;
+  if (r.act) r.act(); else rowChange(r, 1);
+}
+function drawPadMenu() {
+  const rows = padRows();
+  padRow = Math.max(0, Math.min(padRow, rows.length - 1));
+  $("padRows").replaceChildren(...rows.map((r, i) => {
+    const v = rowValue(r);
+    const li = hx("li", { class: [i === padRow ? "on" : "", r.ctl && $(r.ctl).disabled ? "dis" : "", r.go ? "go" : "", v !== null ? "val" : ""].join(" ").trim() },
+      hx("span", { class: "pl", text: rowText(r, "label") }),
+      v !== null ? hx("span", { class: "pv", text: v }) : null);
+    li.onclick = () => { padRow = i; rowActivate(r); if (!$("padMenu").hidden) drawPadMenu(); };
+    return li;
+  }));
+  $("padRows").children[padRow]?.scrollIntoView({ block: "nearest" });
+}
+function openPadMenu() {
+  padRow = 0;
+  padPeekHolds.clear();
+  setMenuOpen(false);
+  $("padMenu").hidden = false;
+  clearTimeout(autoTimer); autoTimer = null;            // auto-pick waits while the panel is open
+  $("autoBar").classList.remove("run");
+  drawPadMenu();
+  padSync();
+}
+function closePadMenu() {
+  if ($("padMenu").hidden) return;
+  $("padMenu").hidden = true;
+  resetAuto();
+}
+function padMenuAction(a) {
+  const rows = padRows(), r = rows[padRow];
+  if (a === "up" || a === "down") padRow = (padRow + (a === "down" ? 1 : rows.length - 1)) % rows.length;
+  else if (a === "left" || a === "right") rowChange(r, a === "right" ? 1 : -1);
+  else if (a === "lb" || a === "rb") padRow = a === "rb" ? rows.length - 1 : 0;
+  else if (a === "a") rowActivate(r);
+  else if (a === "b" || a === "menu" || a === "rs") return closePadMenu();
+  if (!$("padMenu").hidden) drawPadMenu();
+}
+$("padMenu").addEventListener("click", e => { if (e.target === $("padMenu")) closePadMenu(); });
+
+/* Polling: runs every frame while a pad is connected. Buttons already down when a pad is first
+   seen (the press that woke it) or when the page comes back from the back/forward cache only
+   wake the highlight; they act once released and pressed again. */
+function padRead(p) {
+  const held = new Set();
+  for (const [i, a] of Object.entries(PAD_BUTTONS)) {
+    const b = p.buttons[i];
+    if (b && (b.pressed || b.value > 0.5)) held.add(a);
+  }
+  // Left stick: the stronger axis only, so a slightly diagonal push moves one step. Ignored while
+  // the pointer is moving, which is what the stick does in Edge's browsing-controls mode.
+  const x = p.axes[0] || 0, y = p.axes[1] || 0;
+  if (Math.max(Math.abs(x), Math.abs(y)) > PAD_STICK && Date.now() - pointerMovedAt > 400)
+    held.add(Math.abs(x) >= Math.abs(y) ? (x < 0 ? "left" : "right") : (y < 0 ? "up" : "down"));
+  return held;
+}
+function padPoll(now) {
+  let pads = [];
+  try { pads = navigator.getGamepads ? [...navigator.getGamepads()] : []; } catch (_) {}
+  let live = 0;
+  for (const p of pads) {
+    if (!p || p.connected === false) continue;
+    live++;
+    const held = padRead(p);
+    let prev = padHeld.get(p.index);
+    if (!prev) {
+      padHeld.set(p.index, prev = new Map([...held].map(a => [a, { since: now, last: now, stale: true }])));
+      padEnter();
+      continue;
+    }
+    for (const a of held) {
+      const s = prev.get(a);
+      if (!s) { prev.set(a, { since: now, last: now }); padPress(a, "pad"); }
+      else if (!s.stale && PAD_REPEAT.has(a) && now - s.since > PAD_FIRST_REPEAT && now - s.last > PAD_NEXT_REPEAT) {
+        s.last = now; padAction(a);
+      }
+    }
+    for (const [a, s] of prev) if (!held.has(a)) { prev.delete(a); if (!s.stale) padRelease(a, now - s.since, "pad"); }
+  }
+  for (const i of [...padHeld.keys()]) if (!pads.some(p => p && p.connected !== false && p.index === i)) padHeld.delete(i);
+  return live;
+}
+let padLoop = 0;
+function padTick(now) {
+  padLoop = 0;
+  if (padPoll(now)) padLoop = requestAnimationFrame(padTick);
+}
+function startPadLoop() { if (!padLoop) padLoop = requestAnimationFrame(padTick); }
+addEventListener("gamepadconnected", startPadLoop);
+addEventListener("pageshow", e => { if (e.persisted) { padHeld.clear(); startPadLoop(); } });
+startPadLoop();
+
+/* Keys: Edge's Gamepad* key names always. Arrow keys move the highlight once the controller
+   is in use or a tile has keyboard focus (otherwise they scroll as before); Enter/Space take
+   the highlighted tile; in the settings panel Enter/Escape work too. Form controls keep
+   their own keys. */
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || $("importDlg").open) return;
+  const menuOpen = !$("padMenu").hidden;
+  let a = PAD_KEYS[e.key];
+  if (!a) {
+    if (!menuOpen && e.target.closest?.("input, select, textarea, button, a, dialog")) return;
+    if (menuOpen || padOn || e.target.closest?.(".tile")) a = ARROW_KEYS[e.key];
+    if (!a && menuOpen) a = e.key === "Enter" || e.key === " " ? "a" : e.key === "Escape" || e.key === "Backspace" ? "b" : null;
+    if (!a && padOn && (e.key === "Enter" || e.key === " ") && !e.target.closest?.(".tile")) a = "a";
+    if (!a) return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  if (a === "menu" || a === "lt" || a === "rt") { if (!e.repeat) { keyDownAt[e.key] = Date.now(); padPress(a, "key"); } return; }
+  if (e.repeat && !PAD_REPEAT.has(a)) return;
+  if (e.repeat) padAction(a); else padPress(a, "key");
+}, true);
+document.addEventListener("keyup", e => {
+  const a = PAD_KEYS[e.key];
+  if (a === "menu" || a === "lt" || a === "rt") {
+    e.preventDefault();
+    padRelease(a, Date.now() - (keyDownAt[e.key] || Date.now()), "key");
+  }
+}, true);
 
 let bootId = 0;
 async function boot(force = false) {

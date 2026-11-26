@@ -21,6 +21,9 @@ Analytics added 2026-10-31 (GoatCounter, see §7). The GoatCounter site `metalma
 for hits to be recorded; if that code was taken at sign-up, change the two URLs in `src/head.html`
 and the dashboard link in §7.
 
+Xbox controller support added 2026-11-26 (§8a). Tested in jsdom with a fake pad only; not yet
+tried on a real Xbox.
+
 Still to do after each deploy: verify the live site loads a board with no requests to
 `musicbrainz.org` (DevTools → Network), and that the GoatCounter dashboard shows the visit.
 
@@ -31,12 +34,13 @@ node tools/build.mjs                 # src/* -> index.html (also syntax-checks t
 node tests/layouts.test.mjs          # layout + dealing checks, no browser
 pip install playwright && playwright install chromium
 python tests/e2e.py                  # headless browser tests, all network mocked
+npm i --no-save jsdom && node tests/controller.test.mjs   # controller checks, no browser needed
 python -m http.server 8000           # then open http://localhost:8000/
 ```
 
 Deploy = commit `index.html` to `main`. Pages redeploys in ~1–2 minutes.
 
-**Always edit `src/`, never `index.html` directly.** Rebuild, run both test files, then commit
+**Always edit `src/`, never `index.html` directly.** Rebuild, run the test files, then commit
 `src/` and `index.html` together.
 
 ## 2. Repo layout
@@ -52,7 +56,9 @@ Deploy = commit `index.html` to `main`. Pages redeploys in ~1–2 minutes.
 | `tools/build.mjs` | Concatenates `src/` in order: head, loader, catalog, layouts, game. |
 | `tools/precompute.mjs` | Fills MusicBrainz id / year / cover flag onto each catalog row (see §5). |
 | `tests/layouts.test.mjs` | Node checks for every layout and the dealer. |
-| `tests/e2e.py` | Playwright tests: desktop, phone, full game, end screen, loss/undo, cover outage. |
+| `tests/e2e.py` | Playwright tests: desktop, phone, full game, end screen, loss/undo, cover outage, controller. |
+| `tests/controller.test.mjs` | jsdom checks for the controller (highlight, buttons, settings panel, end screen). Needs `jsdom`. |
+| `tests/fakepad.js` | Fake standard gamepad behind `navigator.getGamepads()`, shared by both test files. |
 
 All code shares one global script scope (plain `const`/`function` at top level). Load order
 matters only for code that runs immediately; most cross-file references happen at runtime.
@@ -207,6 +213,40 @@ first, and moving off GitHub Pages.
   get a light outline.
 - `Board: auto / small / full` overrides phone detection.
 
+## 8a. Controller (Gamepad API, Xbox / Edge)
+
+Code: the *Controller* section near the end of `src/game.js`; CSS and the `#padMenu` markup at the
+end of `src/head.html`.
+
+| Button | Board | Settings panel | End screen |
+|---|---|---|---|
+| D-pad / left stick | Move the highlight to the next free tile that way | Up/down: row, left/right: change | Left/right: Undo or New game; up/down: scroll |
+| A | Take the highlighted tile | Select / change | Press the focused button |
+| B | Undo (the tile comes back highlighted) | Close | Undo a loss |
+| X / Y | Hint (highlight jumps to it) / Shuffle | | |
+| LB / RB | Previous / next free tile in reading order (repeats when held) | Top / bottom row | |
+| Hold LT or RT | Lift the highlighted tile and glow what it would uncover | | |
+| Menu (≡) | Open settings, **on release after a short press** | Close | Open settings |
+| Right-stick click | Same as Menu | Close | |
+
+- The highlight only visits free tiles. `tileInDirection()` picks the closest tile along the press
+  with sideways distance counted double, preferring a 50° cone. A D-pad alone reaches every free
+  tile on every built-in layout in simulation (Turtle without side blocking: 98.5% worst case);
+  LB/RB reach the rest.
+- After a move `padSync()` (called from `render()`) keeps the highlight on a free tile: the
+  nearest one to where it was, usually the tile that was underneath.
+- Settings rows drive the normal controls and fire their `change`/`input` events, so staging,
+  saving and disabling during loads are shared with the mouse UI. Auto-pick waits while it is open.
+- Pointer and touch still work. A pointer press, or the mouse moving more than 40px, hides the
+  highlight (`body.padMode` also hides the mouse cursor). Arrow keys drive the highlight only once
+  the pad is in use or a tile has keyboard focus.
+- Edge on Xbox (from other developers' reports, not verified here): the controller drives Edge's
+  own pointer until you hold ≡ and choose **Use game controls**; holding ≡ again switches back, which
+  is why settings open on release. View is left unmapped because Edge drops page focus on it.
+  Edge may also send presses as `Gamepad*` key events; the same press arriving both ways within
+  250 ms counts once. The left stick is ignored while the pointer is moving (browsing mode).
+- Buttons already held when a pad is first seen only wake the highlight (no tile is taken).
+
 ## 9. localStorage keys
 
 `metal-mahjong-settings`, `metal-mahjong-albums-v4`, `metal-mahjong-custom-layouts`,
@@ -229,7 +269,8 @@ players' browsers; they are unused.)
    URL goes through two uncacheable redirects, so anything that recreates `<img>` elements
    mid-game would make the board visibly reload on a cold cache or in Safari.
 7. Real-device testing: e2e tests emulate phones in Chromium only; check Safari/iOS audio and
-   touch drag on real hardware.
+   touch drag on real hardware. The controller has only been tested with a fake pad; check it in
+   Edge on an Xbox (does a short ≡ press reach the page in game-controls mode?).
 
 ## 11. Conventions
 
