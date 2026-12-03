@@ -218,6 +218,10 @@ first, and moving off GitHub Pages.
 Code: the *Controller* section near the end of `src/game.js`; CSS and the `#padMenu` markup at the
 end of `src/head.html`.
 
+The first line under the last cover (`introText()`) matches the device until the first move:
+controller directions on an Xbox user agent or once a pad is used, "Tap" on a coarse pointer,
+"Click" otherwise. Pointer use switches it back on a PC; an Xbox keeps the controller line.
+
 | Button | Board | Settings panel | End screen |
 |---|---|---|---|
 | D-pad / left stick | Move the highlight to the next free tile that way | Up/down: row, left/right: change | Left/right: Undo or New game; up/down: scroll |

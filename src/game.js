@@ -57,7 +57,7 @@ function newGame() {
   matchedLog = []; gameStartedAt = Date.now();
   $("lastCover").removeAttribute("src");
   $("lastBtn").disabled = true;
-  $("lastInfo").innerHTML = `<div class="album">Tap free tiles to move them into the tray.</div>`;
+  showIntro();
   $("overlay").classList.remove("show");
   const albumsUsed = new Set(facePairs).size;
   const fl = filterLabel();
@@ -888,6 +888,16 @@ const ARROW_KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowR
 const PAD_REPEAT = new Set(["up", "down", "left", "right", "lb", "rb"]);
 const PAD_STICK = 0.55, PAD_FIRST_REPEAT = 300, PAD_NEXT_REPEAT = 130, PAD_DEDUPE = 250, MENU_TAP_MS = 600;
 
+/* The line under the last cover, before the first move, says how to take a tile here: with a
+   controller on an Xbox or once a pad is used, by tapping on a touch screen, by clicking otherwise. */
+const ON_XBOX = /xbox/i.test(navigator.userAgent || "");
+function introText() {
+  if (ON_XBOX || padOn) return "D-pad or stick picks a free tile, A moves it into the tray.";
+  return matchMedia("(pointer: coarse)").matches ? "Tap free tiles to move them into the tray." : "Click free tiles to move them into the tray.";
+}
+function showIntro() { $("lastInfo").innerHTML = `<div class="album" data-intro>${introText()}</div>`; }
+function refreshIntro() { if ($("lastInfo").querySelector("[data-intro]")) showIntro(); }
+
 let padOn = false, padIntroShown = false, padCursor = null, padFor = null, padPointerDist = 0, pointerMovedAt = 0;
 const padPeekHolds = new Set();         // "lt"/"rt" currently held
 const padHeld = new Map();              // pad index -> Map(action -> { since, last, stale })
@@ -959,6 +969,7 @@ function padEnter() {
   if (padOn) return;
   padOn = true;
   document.body.classList.add("padMode");
+  refreshIntro();
   if (!padIntroShown) {
     padIntroShown = true;
     status("Controller: D-pad moves, A takes the tile, B undoes, X hints, Y shuffles, ≡ opens settings.");
@@ -970,6 +981,7 @@ function padExit() {
   padOn = false;
   padPeekHolds.clear();
   document.body.classList.remove("padMode");
+  refreshIntro();
   padSync();
 }
 document.addEventListener("pointerdown", padExit, { capture: true });
@@ -1194,6 +1206,7 @@ function padTick(now) {
 }
 function startPadLoop() { if (!padLoop) padLoop = requestAnimationFrame(padTick); }
 addEventListener("gamepadconnected", startPadLoop);
+refreshIntro();
 addEventListener("pageshow", e => { if (e.persisted) { padHeld.clear(); startPadLoop(); } });
 startPadLoop();
 
